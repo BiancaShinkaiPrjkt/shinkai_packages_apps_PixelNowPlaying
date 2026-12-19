@@ -68,9 +68,9 @@ public final class StandaloneNowPlayingEngine {
 
     private static final String SYSTEMUI_PACKAGE = "com.android.systemui";
     private static final String ACTION_AMBIENT_SHOW =
-            "com.google.android.ambientindication.action.AMBIENT_INDICATION_SHOW";
+            "com.google.android.apps.pixel.nowplaying.ACTION_AMBIENT_SHOW";
     private static final String ACTION_AMBIENT_HIDE =
-            "com.google.android.ambientindication.action.AMBIENT_INDICATION_HIDE";
+            "com.google.android.apps.pixel.nowplaying.ACTION_AMBIENT_HIDE";
     private static final String EXTRA_AMBIENT_VERSION =
             "com.google.android.ambientindication.extra.VERSION";
     private static final String EXTRA_AMBIENT_TEXT =
