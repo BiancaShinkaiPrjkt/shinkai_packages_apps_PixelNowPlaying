@@ -173,7 +173,7 @@ public final class StandaloneNowPlayingEngine {
         } catch (Throwable t) {
             Log.e(TAG, "Failed extracting bundled NNFPv3 assets", t);
         }
-        downloadCountryShardsIfNeeded();
+        ioExecutor.execute(this::downloadCountryShardsIfNeeded);
     }
 
     private void downloadCountryShardsIfNeeded() {
@@ -282,13 +282,17 @@ public final class StandaloneNowPlayingEngine {
      */
     public RecognizedTrack recognizeNow() {
         ensureAssetsAndStarterShards();
-        short[] audioSamples = recordAudioSamples(7500);
+        short[] audioSamples = recordAudioSamples(5500);
         RecognizedTrack matched = null;
 
         if (audioSamples != null && audioSamples.length > 16000) {
             matched = runNativeNnfpV3(audioSamples);
             if (matched == null) {
-                Log.i(TAG, "Offline NNFPv3 DB did not match track; querying HTTPS Cloud Music Recognition...");
+                Log.i(TAG, "Offline NNFPv3 DB did not match; querying Shazam cloud recognition...");
+                matched = ShazamCloudRecognizer.recognize(audioSamples);
+            }
+            if (matched == null) {
+                Log.i(TAG, "Shazam did not match; querying fallback cloud recognition...");
                 matched = recognizeViaCloudFallback(audioSamples, 16000);
             }
         }
