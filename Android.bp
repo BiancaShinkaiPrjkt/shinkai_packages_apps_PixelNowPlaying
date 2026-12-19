@@ -1,0 +1,25 @@
+// Copyright (C) 2026 The Android Open Source Project
+// SPDX-License-Identifier: Apache-2.0
+
+android_app_import {
+    name: "PixelNowPlaying",
+    apk: "prebuilt/PixelNowPlaying.apk",
+    presigned: true,
+    preprocessed: true,
+    privileged: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+    required: [
+        "privapp_whitelist_com.google.android.apps.pixel.nowplaying",
+    ],
+}
+
+prebuilt_etc {
+    name: "privapp_whitelist_com.google.android.apps.pixel.nowplaying",
+    product_specific: true,
+    sub_dir: "permissions",
+    src: "etc/permissions/privapp-permissions-pixel-nowplaying.xml",
+    filename_from_src: true,
+}

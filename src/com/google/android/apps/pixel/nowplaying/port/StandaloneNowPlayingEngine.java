@@ -1,6 +1,8 @@
 package com.google.android.apps.pixel.nowplaying.port;
 
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
@@ -8,6 +10,7 @@ import android.media.MediaMetadata;
 import android.media.MediaRecorder;
 import android.media.musicrecognition.MusicRecognitionManager;
 import android.media.musicrecognition.RecognitionRequest;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.telephony.TelephonyManager;
@@ -62,6 +65,27 @@ public final class StandaloneNowPlayingEngine {
             "AR", "AU", "BR", "CA", "CH", "DE", "ES", "FR", "GB", "IE", "IN", "IT", "JP", "MX", "NL", "RU", "US"
     ));
 
+    private static final String SYSTEMUI_PACKAGE = "com.android.systemui";
+    private static final String ACTION_AMBIENT_SHOW =
+            "com.google.android.ambientindication.action.AMBIENT_INDICATION_SHOW";
+    private static final String ACTION_AMBIENT_HIDE =
+            "com.google.android.ambientindication.action.AMBIENT_INDICATION_HIDE";
+    private static final String EXTRA_AMBIENT_VERSION =
+            "com.google.android.ambientindication.extra.VERSION";
+    private static final String EXTRA_AMBIENT_TEXT =
+            "com.google.android.ambientindication.extra.TEXT";
+    private static final String EXTRA_AMBIENT_OPEN_INTENT =
+            "com.google.android.ambientindication.extra.OPEN_INTENT";
+    private static final String EXTRA_AMBIENT_TTL_MILLIS =
+            "com.google.android.ambientindication.extra.TTL_MILLIS";
+    private static final String EXTRA_AMBIENT_SKIP_UNLOCK =
+            "com.google.android.ambientindication.extra.SKIP_UNLOCK";
+    private static final String EXTRA_AMBIENT_ICON_OVERRIDE =
+            "com.google.android.ambientindication.extra.ICON_OVERRIDE";
+    private static final String EXTRA_AMBIENT_ICON_DESCRIPTION =
+            "com.google.android.ambientindication.extra.ICON_DESCRIPTION";
+    private static final long AMBIENT_TTL_MILLIS = 180_000L;
+
     private static StandaloneNowPlayingEngine instance;
 
     public static synchronized StandaloneNowPlayingEngine getInstance(Context context) {
@@ -99,6 +123,9 @@ public final class StandaloneNowPlayingEngine {
 
     public void setNowPlayingEnabled(boolean enabled) {
         prefs.edit().putBoolean("now_playing_enabled", enabled).apply();
+        if (!enabled) {
+            broadcastAmbientHide();
+        }
     }
 
     public boolean isOnDemandEnabled() {
@@ -272,8 +299,81 @@ public final class StandaloneNowPlayingEngine {
         if (matched != null) {
             enrichTrackAlbumArtAndLinks(matched);
             saveTrackToHistory(matched);
+            broadcastAmbientIndication(matched);
         }
         return matched;
+    }
+
+    /**
+     * Broadcasts the recognized track to SystemUI's AmbientIndicationService so it appears on
+     * the lock screen / Always-On Display in two-line "Title (From \"Album\")" + "Artist" format.
+     */
+    public void broadcastAmbientIndication(RecognizedTrack track) {
+        if (track == null || track.title == null || track.title.trim().isEmpty()) {
+            return;
+        }
+        try {
+            String title = track.title.trim();
+            String artist = track.artist != null ? track.artist.trim() : "";
+            String album = track.album != null ? track.album.trim() : "";
+            String displayTitle = title;
+            if (!album.isEmpty()
+                    && !album.equalsIgnoreCase(title)
+                    && !title.toLowerCase(Locale.ROOT).contains("(from ")) {
+                displayTitle = title + " (From \"" + album + "\")";
+            }
+
+            String text = artist.isEmpty() ? displayTitle : (displayTitle + "\n" + artist);
+            String description = artist.isEmpty() ? displayTitle : (displayTitle + " by " + artist);
+
+            PendingIntent openPendingIntent = createOpenTrackPendingIntent(track, title, artist);
+
+            Intent intent = new Intent(ACTION_AMBIENT_SHOW);
+            intent.setPackage(SYSTEMUI_PACKAGE);
+            intent.putExtra(EXTRA_AMBIENT_VERSION, 1);
+            intent.putExtra(EXTRA_AMBIENT_TEXT, text);
+            if (openPendingIntent != null) {
+                intent.putExtra(EXTRA_AMBIENT_OPEN_INTENT, openPendingIntent);
+            }
+            intent.putExtra(EXTRA_AMBIENT_TTL_MILLIS, AMBIENT_TTL_MILLIS);
+            intent.putExtra(EXTRA_AMBIENT_ICON_OVERRIDE, 0);
+            intent.putExtra(EXTRA_AMBIENT_SKIP_UNLOCK, false);
+            intent.putExtra(EXTRA_AMBIENT_ICON_DESCRIPTION, description);
+            context.sendBroadcast(intent);
+            Log.i(TAG, "Broadcasted ambient indication to SystemUI: " + description);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to broadcast ambient indication", t);
+        }
+    }
+
+    public void broadcastAmbientHide() {
+        try {
+            Intent intent = new Intent(ACTION_AMBIENT_HIDE);
+            intent.setPackage(SYSTEMUI_PACKAGE);
+            intent.putExtra(EXTRA_AMBIENT_VERSION, 1);
+            context.sendBroadcast(intent);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to broadcast ambient hide", t);
+        }
+    }
+
+    private PendingIntent createOpenTrackPendingIntent(
+            RecognizedTrack track, String title, String artist) {
+        try {
+            Intent openIntent = null;
+            if (track.playerUrls != null && !track.playerUrls.isEmpty()) {
+                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(track.playerUrls.get(0)));
+            } else {
+                String q = URLEncoder.encode((title + " " + artist).trim(), "UTF-8");
+                openIntent = new Intent(
+                        Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + q));
+            }
+            openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+            return PendingIntent.getActivity(context, 9201, openIntent, flags);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     /**
