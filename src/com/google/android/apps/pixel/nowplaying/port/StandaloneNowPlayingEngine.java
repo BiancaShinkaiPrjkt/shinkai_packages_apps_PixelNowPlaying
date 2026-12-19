@@ -71,6 +71,8 @@ public final class StandaloneNowPlayingEngine {
             "com.google.android.apps.pixel.nowplaying.ACTION_AMBIENT_SHOW";
     private static final String ACTION_AMBIENT_HIDE =
             "com.google.android.apps.pixel.nowplaying.ACTION_AMBIENT_HIDE";
+    private static final String ACTION_UPDATE_SYSTEMUI_SETTINGS =
+            "com.android.systemui.nowplaying.ACTION_UPDATE_SETTINGS";
     private static final String EXTRA_AMBIENT_VERSION =
             "com.google.android.ambientindication.extra.VERSION";
     private static final String EXTRA_AMBIENT_TEXT =
@@ -124,6 +126,7 @@ public final class StandaloneNowPlayingEngine {
 
     public void setNowPlayingEnabled(boolean enabled) {
         prefs.edit().putBoolean("now_playing_enabled", enabled).apply();
+        sendSystemUiSettingsUpdate(enabled, null, enabled, null);
         if (!enabled) {
             broadcastAmbientHide();
         }
@@ -135,6 +138,7 @@ public final class StandaloneNowPlayingEngine {
 
     public void setOnDemandEnabled(boolean enabled) {
         prefs.edit().putBoolean("on_demand_enabled", enabled).apply();
+        sendSystemUiSettingsUpdate(null, enabled, null, null);
     }
 
     public boolean isNotificationsEnabled() {
@@ -143,6 +147,7 @@ public final class StandaloneNowPlayingEngine {
 
     public void setNotificationsEnabled(boolean enabled) {
         prefs.edit().putBoolean("notifications_enabled", enabled).apply();
+        sendSystemUiSettingsUpdate(null, null, enabled, null);
     }
 
     public String getDefaultMediaPlayer() {
@@ -150,7 +155,31 @@ public final class StandaloneNowPlayingEngine {
     }
 
     public void setDefaultMediaPlayer(String pkg) {
-        prefs.edit().putString("default_media_player", pkg != null ? pkg : "").apply();
+        String cleanPkg = pkg != null ? pkg : "";
+        prefs.edit().putString("default_media_player", cleanPkg).apply();
+        String mapped = "";
+        if ("com.spotify.music".equals(cleanPkg)) mapped = "spotify";
+        else if ("com.google.android.apps.youtube.music".equals(cleanPkg)) mapped = "ytmusic";
+        else if ("com.apple.android.music".equals(cleanPkg)) mapped = "applemusic";
+        else if ("com.google.android.youtube".equals(cleanPkg)) mapped = "youtube";
+        sendSystemUiSettingsUpdate(null, null, null, mapped);
+    }
+
+    private void sendSystemUiSettingsUpdate(
+            Boolean enabled, Boolean lockscreenButton, Boolean autoDetect, String musicApp) {
+        try {
+            Intent intent = new Intent(ACTION_UPDATE_SYSTEMUI_SETTINGS);
+            intent.setPackage(SYSTEMUI_PACKAGE);
+            if (enabled != null) intent.putExtra("enabled", enabled.booleanValue());
+            if (lockscreenButton != null) {
+                intent.putExtra("lockscreen_button", lockscreenButton.booleanValue());
+            }
+            if (autoDetect != null) intent.putExtra("auto_detect", autoDetect.booleanValue());
+            if (musicApp != null) intent.putExtra("music_app", musicApp);
+            context.sendBroadcast(intent);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed syncing settings to SystemUI", t);
+        }
     }
 
     public boolean hasPacks() {
