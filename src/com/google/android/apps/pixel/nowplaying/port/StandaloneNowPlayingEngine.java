@@ -117,7 +117,17 @@ public final class StandaloneNowPlayingEngine {
         }
         this.coreShardFile = new File(this.dbDir, "matcher_tah.leveldb");
         this.linearDbFile = new File(context.getCacheDir(), "linear_v3.db");
+        syncInitialSettingsToSystemUi();
         ioExecutor.execute(this::ensureAssetsAndStarterShards);
+    }
+
+    private void syncInitialSettingsToSystemUi() {
+        String mapped = mapMediaPlayerKey(getDefaultMediaPlayer());
+        sendSystemUiSettingsUpdate(
+                isNowPlayingEnabled(),
+                null,
+                null,
+                mapped.isEmpty() ? null : mapped);
     }
 
     public boolean isNowPlayingEnabled() {
@@ -157,12 +167,17 @@ public final class StandaloneNowPlayingEngine {
     public void setDefaultMediaPlayer(String pkg) {
         String cleanPkg = pkg != null ? pkg : "";
         prefs.edit().putString("default_media_player", cleanPkg).apply();
-        String mapped = "";
-        if ("com.spotify.music".equals(cleanPkg)) mapped = "spotify";
-        else if ("com.google.android.apps.youtube.music".equals(cleanPkg)) mapped = "ytmusic";
-        else if ("com.apple.android.music".equals(cleanPkg)) mapped = "applemusic";
-        else if ("com.google.android.youtube".equals(cleanPkg)) mapped = "youtube";
-        sendSystemUiSettingsUpdate(null, null, null, mapped);
+        sendSystemUiSettingsUpdate(null, null, null, mapMediaPlayerKey(cleanPkg));
+    }
+
+    private String mapMediaPlayerKey(String pkg) {
+        if (pkg == null) return "";
+        String lower = pkg.toLowerCase(Locale.ROOT);
+        if (lower.contains("spotify")) return "spotify";
+        if (lower.contains("youtube.music") || lower.contains("ytmusic")) return "ytmusic";
+        if (lower.contains("apple")) return "applemusic";
+        if (lower.contains("youtube")) return "youtube";
+        return "";
     }
 
     private void sendSystemUiSettingsUpdate(
@@ -394,19 +409,51 @@ public final class StandaloneNowPlayingEngine {
     private PendingIntent createOpenTrackPendingIntent(
             RecognizedTrack track, String title, String artist) {
         try {
-            Intent openIntent = null;
-            if (track.playerUrls != null && !track.playerUrls.isEmpty()) {
+            String q = URLEncoder.encode((title + " " + artist).trim(), "UTF-8");
+            String preferred = mapMediaPlayerKey(getDefaultMediaPlayer());
+            if (preferred.isEmpty()) {
+                if (isPackageInstalled("com.spotify.music")) preferred = "spotify";
+                else if (isPackageInstalled("com.google.android.apps.youtube.music")) preferred = "ytmusic";
+                else if (isPackageInstalled("com.apple.android.music")) preferred = "applemusic";
+            }
+
+            Intent openIntent;
+            if ("spotify".equals(preferred)) {
+                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/" + q));
+                openIntent.setPackage("com.spotify.music");
+            } else if ("ytmusic".equals(preferred)) {
+                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=" + q));
+                openIntent.setPackage("com.google.android.apps.youtube.music");
+            } else if ("applemusic".equals(preferred)) {
+                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://music.apple.com/search?term=" + q));
+                openIntent.setPackage("com.apple.android.music");
+            } else if ("youtube".equals(preferred)) {
+                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + q));
+                openIntent.setPackage("com.google.android.youtube");
+            } else if (track.playerUrls != null && !track.playerUrls.isEmpty()) {
                 openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(track.playerUrls.get(0)));
             } else {
-                String q = URLEncoder.encode((title + " " + artist).trim(), "UTF-8");
                 openIntent = new Intent(
                         Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + q));
+            }
+            if (openIntent.getPackage() != null
+                    && openIntent.resolveActivity(context.getPackageManager()) == null) {
+                openIntent.setPackage(null);
             }
             openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
             return PendingIntent.getActivity(context, 9201, openIntent, flags);
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    private boolean isPackageInstalled(String pkg) {
+        try {
+            context.getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
