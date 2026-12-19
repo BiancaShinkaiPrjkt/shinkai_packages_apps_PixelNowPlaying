@@ -13,6 +13,7 @@ import android.media.musicrecognition.RecognitionRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.telephony.TelephonyManager;
 import android.util.Log;
 
@@ -803,6 +804,7 @@ public final class StandaloneNowPlayingEngine {
 
     // ---- History & Favorites Persistence ----
     public synchronized List<RecognizedTrack> getHistoryAfterTimestamp(long afterTimestamp) {
+        syncFromSystemUiHistory();
         List<RecognizedTrack> list = new ArrayList<>();
         try {
             String raw = prefs.getString("history_json", "[]");
@@ -835,6 +837,85 @@ public final class StandaloneNowPlayingEngine {
         } catch (Throwable ignored) {
         }
         return list;
+    }
+
+    /**
+     * Imports tracks recognized on the lock screen by SystemUI's NowPlayingController
+     * (stored in Settings.Secure.now_playing_history) into this app's local history so both
+     * lock screen and Pixel Now Playing app stay in sync.
+     */
+    private synchronized void syncFromSystemUiHistory() {
+        try {
+            String sysRaw = Settings.Secure.getString(
+                    context.getContentResolver(), "now_playing_history");
+            if (sysRaw == null || sysRaw.trim().isEmpty()) {
+                return;
+            }
+            JSONArray sysArr = new JSONArray(sysRaw);
+            if (sysArr.length() == 0) {
+                return;
+            }
+
+            String localRaw = prefs.getString("history_json", "[]");
+            JSONArray localArr = new JSONArray(localRaw);
+            Set<Long> existingTimestamps = new HashSet<>();
+            for (int i = 0; i < localArr.length(); i++) {
+                JSONObject o = localArr.optJSONObject(i);
+                if (o != null) {
+                    existingTimestamps.add(o.optLong("timestamp", 0L));
+                }
+            }
+
+            boolean modified = false;
+            for (int i = 0; i < sysArr.length(); i++) {
+                JSONObject item = sysArr.optJSONObject(i);
+                if (item == null) continue;
+                long ts = item.optLong("timestamp", 0L);
+                if (ts <= 0L || existingTimestamps.contains(ts)) continue;
+
+                String title = item.optString("rawTitle", "").trim();
+                if (title.isEmpty()) {
+                    title = item.optString("title", "").trim();
+                }
+                String artist = item.optString("artist", "").trim();
+                if (title.isEmpty()) continue;
+
+                String album = item.optString("album", "").trim();
+                String coverArt = item.optString("coverArt", "").trim();
+                String url = item.optString("url", "").trim();
+                boolean fav = item.optBoolean("favorite", false);
+                String mediaId = "sysui_" + Math.abs((title + ":" + artist).hashCode());
+
+                JSONObject entry = new JSONObject();
+                entry.put("mediaId", mediaId);
+                entry.put("kgId", mediaId);
+                entry.put("title", title);
+                entry.put("artist", artist);
+                entry.put("album", album.isEmpty() ? title : album);
+                entry.put("albumArtUrl", coverArt);
+                entry.put("youtubeAtvId", "");
+                entry.put("youtubeOmvId", "");
+                entry.put("isFavorite", fav);
+                entry.put("timestamp", ts);
+                entry.put("recognitionState", 1);
+                JSONArray urls = new JSONArray();
+                if (!url.isEmpty()) {
+                    urls.put(url);
+                }
+                entry.put("playerUrls", urls);
+
+                localArr.put(entry);
+                existingTimestamps.add(ts);
+                modified = true;
+            }
+
+            if (modified) {
+                prefs.edit().putString("history_json", localArr.toString()).apply();
+                Log.i(TAG, "Synced lockscreen Now Playing history from SystemUI");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed syncing SystemUI Now Playing history", t);
+        }
     }
 
     public synchronized void saveTrackToHistory(RecognizedTrack track) {
