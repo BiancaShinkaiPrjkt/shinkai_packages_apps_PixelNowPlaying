@@ -424,29 +424,15 @@ public final class StandaloneNowPlayingEngine {
     private PendingIntent createOpenTrackPendingIntent(
             RecognizedTrack track, String title, String artist) {
         try {
-            String searchTerm = (title + " " + artist).trim();
-            String q = URLEncoder.encode(searchTerm, "UTF-8");
-            String targetPkg = resolvePackageName(getDefaultMediaPlayer());
-            if (targetPkg.isEmpty()) {
-                if (isPackageInstalled("com.spotify.music")) targetPkg = "com.spotify.music";
-                else if (isPackageInstalled("com.google.android.apps.youtube.music")) {
-                    targetPkg = "com.google.android.apps.youtube.music";
-                } else if (isPackageInstalled("com.apple.android.music")) {
-                    targetPkg = "com.apple.android.music";
-                }
-            }
-
-            Intent openIntent = null;
-            if (!targetPkg.isEmpty()) {
-                openIntent = buildIntentForCustomPackage(targetPkg, title, artist, searchTerm, q);
+            Intent openIntent = new Intent(
+                    "com.google.android.apps.pixel.nowplaying.NOW_PLAYING_HISTORY");
+            openIntent.setPackage(context.getPackageName());
+            if (openIntent.resolveActivity(context.getPackageManager()) == null) {
+                openIntent = context.getPackageManager()
+                        .getLaunchIntentForPackage(context.getPackageName());
             }
             if (openIntent == null) {
-                if (track.playerUrls != null && !track.playerUrls.isEmpty()) {
-                    openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(track.playerUrls.get(0)));
-                } else {
-                    openIntent = new Intent(
-                            Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + q));
-                }
+                return null;
             }
             openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
