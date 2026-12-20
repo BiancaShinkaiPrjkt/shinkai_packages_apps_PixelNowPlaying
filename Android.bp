@@ -1,19 +1,9 @@
 // Copyright (C) 2026 The Android Open Source Project
 // SPDX-License-Identifier: Apache-2.0
 
-genrule {
-    name: "PixelNowPlaying_apk_reassemble",
-    srcs: [
-        "prebuilt/PixelNowPlaying.apk.part_aa",
-        "prebuilt/PixelNowPlaying.apk.part_ab",
-    ],
-    out: ["PixelNowPlaying.apk"],
-    cmd: "cat $(in) > $(out)",
-}
-
 android_app_import {
     name: "PixelNowPlaying",
-    apk: ":PixelNowPlaying_apk_reassemble",
+    apk: "prebuilt/PixelNowPlaying.apk",
     presigned: true,
     preprocessed: true,
     skip_preprocessed_apk_checks: true,

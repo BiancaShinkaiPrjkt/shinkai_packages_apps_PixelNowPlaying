@@ -21,16 +21,11 @@ import android.telephony.TelephonyManager;
 import android.util.Log;
 
 import com.google.android.apps.pixel.nowplaying.port.ProtoHelper.RecognizedTrack;
-import com.google.audio.ambientmusic.NnfpRecognizerCallback;
-import com.google.audio.ambientmusic.NnfpV3Recognizer;
-import com.google.intelligence.sense.leveldb.LevelDbTable;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -38,7 +33,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -104,24 +98,11 @@ public final class StandaloneNowPlayingEngine {
     private final Context context;
     private final SharedPreferences prefs;
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
-    private final File dbDir;
-    private final File coreShardFile;
-    private final File linearDbFile;
-    private byte[] baseConfigBytes;
-    private volatile boolean isDownloadingShards = false;
-    private volatile boolean hasStarterShards = false;
 
     private StandaloneNowPlayingEngine(Context context) {
         this.context = context;
         this.prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        this.dbDir = new File(context.getFilesDir(), "nnfp_v3_shards");
-        if (!this.dbDir.exists()) {
-            this.dbDir.mkdirs();
-        }
-        this.coreShardFile = new File(this.dbDir, "matcher_tah.leveldb");
-        this.linearDbFile = new File(context.getCacheDir(), "linear_v3.db");
         syncInitialSettingsToSystemUi();
-        ioExecutor.execute(this::ensureAssetsAndStarterShards);
     }
 
     private void syncInitialSettingsToSystemUi() {
@@ -242,147 +223,20 @@ public final class StandaloneNowPlayingEngine {
     }
 
     public boolean hasPacks() {
-        // Always return true once core shard is extracted so UI is immediately ready
-        return coreShardFile.exists() || hasStarterShards;
-    }
-
-    private synchronized void ensureAssetsAndStarterShards() {
-        try {
-            if (!coreShardFile.exists() || coreShardFile.length() < 1000) {
-                copyAssetToFile("matcher_tah.leveldb", coreShardFile);
-            }
-            if (!linearDbFile.exists()) {
-                linearDbFile.createNewFile();
-            }
-            if (baseConfigBytes == null) {
-                baseConfigBytes = readAssetBytes("v3_config_tah.bin");
-            }
-            hasStarterShards = true;
-        } catch (Throwable t) {
-            Log.e(TAG, "Failed extracting bundled NNFPv3 assets", t);
-        }
-        ioExecutor.execute(this::downloadCountryShardsIfNeeded);
-    }
-
-    private void downloadCountryShardsIfNeeded() {
-        if (isDownloadingShards) return;
-        File[] existing = dbDir.listFiles((dir, name) -> !name.equals("matcher_tah.leveldb") && name.endsWith(".leveldb"));
-        if (existing != null && existing.length >= 3) {
-            return;
-        }
-        isDownloadingShards = true;
-        try {
-            String manifestUrl = FALLBACK_GOOGLE_MANIFEST_URL;
-            try {
-                String releaseJson = httpGetString(MANIFEST_MIRROR_URL, 6000);
-                if (releaseJson != null) {
-                    JSONObject obj = new JSONObject(releaseJson);
-                    String rawUrl = obj.optString("url", "");
-                    int colon = rawUrl.indexOf(":http");
-                    if (colon >= 0) {
-                        manifestUrl = rawUrl.substring(colon + 1);
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-
-            String manifestJson = httpGetString(manifestUrl, 10000);
-            if (manifestJson == null) return;
-
-            String country = detectUserCountryCode();
-            Set<String> targetPrefixes = new HashSet<>();
-            targetPrefixes.add("US");
-            targetPrefixes.add(country);
-
-            JSONObject root = new JSONObject(manifestJson);
-            JSONArray packs = root.optJSONArray("packs");
-            if (packs == null) return;
-
-            List<JSONObject> toDownload = new ArrayList<>();
-            for (int i = 0; i < packs.length(); i++) {
-                JSONObject pack = packs.getJSONObject(i);
-                String name = pack.optString("name", "");
-                if (name.length() >= 2) {
-                    String prefix = name.substring(0, 2).toUpperCase(Locale.ROOT);
-                    if (targetPrefixes.contains(prefix)) {
-                        toDownload.add(pack);
-                    }
-                }
-            }
-
-            // Sort by size ascending so the smallest hot-hits shards (~500KB) download first in <1 second!
-            Collections.sort(toDownload, (a, b) -> Long.compare(a.optLong("size", Long.MAX_VALUE), b.optLong("size", Long.MAX_VALUE)));
-
-            int downloadedCount = 0;
-            for (JSONObject pack : toDownload) {
-                if (downloadedCount >= 6) break; // Download top 6 shards (~35MB total) quickly without eating storage
-                String name = pack.optString("name", "");
-                JSONArray urls = pack.optJSONArray("download_urls");
-                if (urls == null || urls.length() == 0) continue;
-                String dlUrl = urls.getString(0);
-                File targetFile = new File(dbDir, name + ".leveldb");
-                if (targetFile.exists() && targetFile.length() > 10000) {
-                    downloadedCount++;
-                    continue;
-                }
-                File tmpFile = new File(dbDir, name + ".tmp");
-                if (downloadFile(dlUrl, tmpFile)) {
-                    tmpFile.renameTo(targetFile);
-                    downloadedCount++;
-                    Log.i(TAG, "Downloaded official Google song shard: " + targetFile.getName() + " (" + targetFile.length() + " bytes)");
-                }
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "Shard download error", t);
-        } finally {
-            isDownloadingShards = false;
-        }
-    }
-
-    private String detectUserCountryCode() {
-        try {
-            TelephonyManager tm = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
-            if (tm != null) {
-                String sim = tm.getSimCountryIso();
-                if (sim != null && sim.length() == 2) {
-                    String up = sim.toUpperCase(Locale.ROOT);
-                    if (SUPPORTED_COUNTRIES.contains(up)) return up;
-                }
-                String net = tm.getNetworkCountryIso();
-                if (net != null && net.length() == 2) {
-                    String up = net.toUpperCase(Locale.ROOT);
-                    if (SUPPORTED_COUNTRIES.contains(up)) return up;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        String loc = Locale.getDefault().getCountry().toUpperCase(Locale.ROOT);
-        if (SUPPORTED_COUNTRIES.contains(loc)) return loc;
-        return "US";
+        return true;
     }
 
     /**
-     * Captures 7.5 seconds of 16kHz mono PCM audio from the microphone and runs:
-     * 1. Google's native NnfpV3Recognizer against all downloaded Google shards + matcher_tah.leveldb (Offline Tier 1)
-     * 2. Direct HTTPS Cloud Audio Recognition fallback (Online Tier 2 - 100M+ global songs, zero Shizuku/Root)
-     * 3. System MusicRecognitionManager (if available on device)
-     * 4. Metadata & Album Art enrichment
+     * Captures 5 seconds of 16kHz mono PCM audio from the microphone and identifies it via
+     * Shazam Discovery v5 acoustic fingerprinting, then enriches album art, saves to history,
+     * and broadcasts to SystemUI.
      */
     public RecognizedTrack recognizeNow() {
-        ensureAssetsAndStarterShards();
-        short[] audioSamples = recordAudioSamples(5500);
+        short[] audioSamples = recordAudioSamples(5000);
         RecognizedTrack matched = null;
 
         if (audioSamples != null && audioSamples.length > 16000) {
-            matched = runNativeNnfpV3(audioSamples);
-            if (matched == null) {
-                Log.i(TAG, "Offline NNFPv3 DB did not match; querying Shazam cloud recognition...");
-                matched = ShazamCloudRecognizer.recognize(audioSamples);
-            }
-            if (matched == null) {
-                Log.i(TAG, "Shazam did not match; querying fallback cloud recognition...");
-                matched = recognizeViaCloudFallback(audioSamples, 16000);
-            }
+            matched = ShazamCloudRecognizer.recognize(audioSamples);
         }
 
         if (matched == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -796,96 +650,6 @@ public final class StandaloneNowPlayingEngine {
         return offset == buffer.length ? buffer : Arrays.copyOf(buffer, offset);
     }
 
-    private synchronized RecognizedTrack runNativeNnfpV3(short[] audioSamples) {
-        long ptr = 0;
-        try {
-            List<String> shardNames = new ArrayList<>();
-            List<String> shardPaths = new ArrayList<>();
-
-            File[] shardFiles = dbDir.listFiles((dir, name) -> !name.equals("matcher_tah.leveldb") && name.endsWith(".leveldb"));
-            if (shardFiles != null) {
-                for (File f : shardFiles) {
-                    if (f.length() > 1000) {
-                        shardNames.add(f.getName());
-                        shardPaths.add(f.getAbsolutePath());
-                    }
-                }
-            }
-
-            if (shardNames.isEmpty() && coreShardFile.exists()) {
-                shardNames.add(".core");
-                shardPaths.add(coreShardFile.getAbsolutePath());
-            }
-
-            if (shardNames.isEmpty() || baseConfigBytes == null) {
-                return null;
-            }
-
-            byte[] fullConfig = ProtoHelper.buildNnfpV3Config(baseConfigBytes, linearDbFile.getAbsolutePath());
-            ptr = NnfpV3Recognizer.init(
-                    shardNames.toArray(new String[0]),
-                    shardPaths.toArray(new String[0]),
-                    fullConfig
-            );
-            if (ptr == 0) {
-                Log.w(TAG, "NnfpV3Recognizer.init returned 0");
-                return null;
-            }
-
-            byte[] matchParams = ProtoHelper.buildNnfpV3MatchParams(16000);
-            NnfpRecognizerCallback cb = score -> Log.d(TAG, "NNFPv3 music score: " + score);
-            byte[] resultBytes = NnfpV3Recognizer.recognize(ptr, audioSamples, matchParams, cb, false);
-            RecognizedTrack track = ProtoHelper.parseNnfpRecognitionResult(resultBytes);
-
-            if (track != null && coreShardFile.exists() && !track.mediaId.isEmpty()) {
-                mergeCoreShardMetadata(track);
-            }
-            return track;
-        } catch (Throwable t) {
-            Log.e(TAG, "Native NNFPv3 recognition error", t);
-            return null;
-        } finally {
-            if (ptr != 0) {
-                try {
-                    NnfpV3Recognizer.close(ptr);
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-    }
-
-    private void mergeCoreShardMetadata(RecognizedTrack track) {
-        long tablePtr = 0;
-        try {
-            tablePtr = LevelDbTable.nativeLoad(coreShardFile.getAbsolutePath());
-            if (tablePtr != 0) {
-                byte[] raw = LevelDbTable.nativeGet(tablePtr, track.mediaId.getBytes(StandardCharsets.UTF_8));
-                if (raw != null && raw.length > 0) {
-                    RecognizedTrack extra = ProtoHelper.parseNuqTrackMetadata(raw);
-                    if (!extra.playerUrls.isEmpty()) {
-                        for (String u : extra.playerUrls) {
-                            if (!track.playerUrls.contains(u)) {
-                                track.playerUrls.add(u);
-                            }
-                            ProtoHelper.extractYoutubeIds(u, track);
-                        }
-                    }
-                    if (track.albumArtUrl.isEmpty() && !extra.albumArtUrl.isEmpty()) {
-                        track.albumArtUrl = extra.albumArtUrl;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            if (tablePtr != 0) {
-                try {
-                    LevelDbTable.nativeClose(tablePtr);
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-    }
-
     private RecognizedTrack trySystemMusicRecognitionManager() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null;
         try {
@@ -1179,30 +943,6 @@ public final class StandaloneNowPlayingEngine {
     }
 
     // ---- I/O Helpers ----
-    private void copyAssetToFile(String assetName, File dest) throws Exception {
-        try (InputStream in = context.getAssets().open(assetName);
-             FileOutputStream out = new FileOutputStream(dest)) {
-            byte[] buf = new byte[16384];
-            int len;
-            while ((len = in.read(buf)) > 0) {
-                out.write(buf, 0, len);
-            }
-            out.flush();
-        }
-    }
-
-    private byte[] readAssetBytes(String assetName) throws Exception {
-        try (InputStream in = context.getAssets().open(assetName);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192];
-            int len;
-            while ((len = in.read(buf)) > 0) {
-                out.write(buf, 0, len);
-            }
-            return out.toByteArray();
-        }
-    }
-
     private static String httpGetString(String urlStr, int timeoutMs) {
         HttpURLConnection conn = null;
         try {
@@ -1222,31 +962,6 @@ public final class StandaloneNowPlayingEngine {
             }
         } catch (Throwable ignored) {
             return null;
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    private static boolean downloadFile(String urlStr, File destFile) {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(30000);
-            conn.setRequestProperty("User-Agent", "Google-Superpacks/1.0");
-            if (conn.getResponseCode() != 200) return false;
-            try (InputStream in = conn.getInputStream();
-                 FileOutputStream out = new FileOutputStream(destFile)) {
-                byte[] buf = new byte[32768];
-                int len;
-                while ((len = in.read(buf)) > 0) {
-                    out.write(buf, 0, len);
-                }
-                out.flush();
-            }
-            return destFile.exists() && destFile.length() > 0;
-        } catch (Throwable ignored) {
-            return false;
         } finally {
             if (conn != null) conn.disconnect();
         }
