@@ -1,9 +1,11 @@
 package com.google.android.apps.pixel.nowplaying.port;
 
 import android.app.PendingIntent;
+import android.app.SearchManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaMetadata;
@@ -13,6 +15,7 @@ import android.media.musicrecognition.RecognitionRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.telephony.TelephonyManager;
 import android.util.Log;
@@ -161,23 +164,35 @@ public final class StandaloneNowPlayingEngine {
     }
 
     public String getDefaultMediaPlayer() {
+        try {
+            String sysPkg = Settings.Secure.getString(
+                    context.getContentResolver(), "now_playing_music_app");
+            if (sysPkg != null && !sysPkg.trim().isEmpty()) {
+                return resolvePackageName(sysPkg.trim());
+            }
+        } catch (Throwable ignored) {
+        }
         return prefs.getString("default_media_player", "");
     }
 
     public void setDefaultMediaPlayer(String pkg) {
-        String cleanPkg = pkg != null ? pkg : "";
+        String cleanPkg = pkg != null ? pkg.trim() : "";
         prefs.edit().putString("default_media_player", cleanPkg).apply();
-        sendSystemUiSettingsUpdate(null, null, null, mapMediaPlayerKey(cleanPkg));
+        sendSystemUiSettingsUpdate(null, null, null, resolvePackageName(cleanPkg));
+    }
+
+    private String resolvePackageName(String value) {
+        if (value == null || value.isEmpty()) return "";
+        String lower = value.toLowerCase(Locale.ROOT);
+        if ("spotify".equals(lower)) return "com.spotify.music";
+        if ("ytmusic".equals(lower)) return "com.google.android.apps.youtube.music";
+        if ("applemusic".equals(lower)) return "com.apple.android.music";
+        if ("youtube".equals(lower)) return "com.google.android.youtube";
+        return value;
     }
 
     private String mapMediaPlayerKey(String pkg) {
-        if (pkg == null) return "";
-        String lower = pkg.toLowerCase(Locale.ROOT);
-        if (lower.contains("spotify")) return "spotify";
-        if (lower.contains("youtube.music") || lower.contains("ytmusic")) return "ytmusic";
-        if (lower.contains("apple")) return "applemusic";
-        if (lower.contains("youtube")) return "youtube";
-        return "";
+        return resolvePackageName(pkg);
     }
 
     private void sendSystemUiSettingsUpdate(
@@ -409,36 +424,29 @@ public final class StandaloneNowPlayingEngine {
     private PendingIntent createOpenTrackPendingIntent(
             RecognizedTrack track, String title, String artist) {
         try {
-            String q = URLEncoder.encode((title + " " + artist).trim(), "UTF-8");
-            String preferred = mapMediaPlayerKey(getDefaultMediaPlayer());
-            if (preferred.isEmpty()) {
-                if (isPackageInstalled("com.spotify.music")) preferred = "spotify";
-                else if (isPackageInstalled("com.google.android.apps.youtube.music")) preferred = "ytmusic";
-                else if (isPackageInstalled("com.apple.android.music")) preferred = "applemusic";
+            String searchTerm = (title + " " + artist).trim();
+            String q = URLEncoder.encode(searchTerm, "UTF-8");
+            String targetPkg = resolvePackageName(getDefaultMediaPlayer());
+            if (targetPkg.isEmpty()) {
+                if (isPackageInstalled("com.spotify.music")) targetPkg = "com.spotify.music";
+                else if (isPackageInstalled("com.google.android.apps.youtube.music")) {
+                    targetPkg = "com.google.android.apps.youtube.music";
+                } else if (isPackageInstalled("com.apple.android.music")) {
+                    targetPkg = "com.apple.android.music";
+                }
             }
 
-            Intent openIntent;
-            if ("spotify".equals(preferred)) {
-                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/" + q));
-                openIntent.setPackage("com.spotify.music");
-            } else if ("ytmusic".equals(preferred)) {
-                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=" + q));
-                openIntent.setPackage("com.google.android.apps.youtube.music");
-            } else if ("applemusic".equals(preferred)) {
-                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://music.apple.com/search?term=" + q));
-                openIntent.setPackage("com.apple.android.music");
-            } else if ("youtube".equals(preferred)) {
-                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + q));
-                openIntent.setPackage("com.google.android.youtube");
-            } else if (track.playerUrls != null && !track.playerUrls.isEmpty()) {
-                openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(track.playerUrls.get(0)));
-            } else {
-                openIntent = new Intent(
-                        Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + q));
+            Intent openIntent = null;
+            if (!targetPkg.isEmpty()) {
+                openIntent = buildIntentForCustomPackage(targetPkg, title, artist, searchTerm, q);
             }
-            if (openIntent.getPackage() != null
-                    && openIntent.resolveActivity(context.getPackageManager()) == null) {
-                openIntent.setPackage(null);
+            if (openIntent == null) {
+                if (track.playerUrls != null && !track.playerUrls.isEmpty()) {
+                    openIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(track.playerUrls.get(0)));
+                } else {
+                    openIntent = new Intent(
+                            Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + q));
+                }
             }
             openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
@@ -446,6 +454,68 @@ public final class StandaloneNowPlayingEngine {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private Intent buildIntentForCustomPackage(
+            String pkg, String title, String artist, String searchTerm, String encodedQuery) {
+        PackageManager pm = context.getPackageManager();
+        Uri knownUri = null;
+        if ("com.spotify.music".equals(pkg)) {
+            knownUri = Uri.parse("https://open.spotify.com/search/" + encodedQuery);
+        } else if ("com.google.android.apps.youtube.music".equals(pkg)) {
+            knownUri = Uri.parse("https://music.youtube.com/search?q=" + encodedQuery);
+        } else if ("com.apple.android.music".equals(pkg)) {
+            knownUri = Uri.parse("https://music.apple.com/search?term=" + encodedQuery);
+        } else if ("com.google.android.youtube".equals(pkg)) {
+            knownUri = Uri.parse("https://www.youtube.com/results?search_query=" + encodedQuery);
+        } else if ("com.soundcloud.android".equals(pkg)) {
+            knownUri = Uri.parse("https://soundcloud.com/search?q=" + encodedQuery);
+        } else if ("deezer.android.app".equals(pkg)) {
+            knownUri = Uri.parse("https://www.deezer.com/search/" + encodedQuery);
+        } else if ("com.amazon.mp3".equals(pkg)) {
+            knownUri = Uri.parse("https://music.amazon.com/search/" + encodedQuery);
+        } else if ("com.aspiro.tidal".equals(pkg)) {
+            knownUri = Uri.parse("https://listen.tidal.com/search?q=" + encodedQuery);
+        }
+
+        if (knownUri != null && isPackageInstalled(pkg)) {
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW, knownUri);
+            viewIntent.setPackage(pkg);
+            if (viewIntent.resolveActivity(pm) != null) return viewIntent;
+        }
+
+        if (isPackageInstalled(pkg)) {
+            Intent mediaSearch = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+            mediaSearch.setPackage(pkg);
+            mediaSearch.putExtra(
+                    MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE);
+            mediaSearch.putExtra(MediaStore.EXTRA_MEDIA_TITLE, title);
+            mediaSearch.putExtra(MediaStore.EXTRA_MEDIA_ARTIST, artist);
+            mediaSearch.putExtra(SearchManager.QUERY, searchTerm);
+            if (mediaSearch.resolveActivity(pm) != null) return mediaSearch;
+
+            Intent actionSearch = new Intent(Intent.ACTION_SEARCH);
+            actionSearch.setPackage(pkg);
+            actionSearch.putExtra(SearchManager.QUERY, searchTerm);
+            if (actionSearch.resolveActivity(pm) != null) return actionSearch;
+
+            Intent ytmView = new Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://music.youtube.com/search?q=" + encodedQuery));
+            ytmView.setPackage(pkg);
+            if (ytmView.resolveActivity(pm) != null) return ytmView;
+
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.putExtra(SearchManager.QUERY, searchTerm);
+                return launch;
+            }
+        }
+
+        if (knownUri != null) {
+            return new Intent(Intent.ACTION_VIEW, knownUri);
+        }
+        return null;
     }
 
     private boolean isPackageInstalled(String pkg) {
