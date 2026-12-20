@@ -146,12 +146,41 @@ public final class StandaloneNowPlayingEngine {
     }
 
     public boolean isOnDemandEnabled() {
-        return prefs.getBoolean("on_demand_enabled", true);
+        return isLockscreenButtonEnabled();
     }
 
     public void setOnDemandEnabled(boolean enabled) {
+        setLockscreenButtonEnabled(enabled);
+    }
+
+    public boolean isLockscreenButtonEnabled() {
+        try {
+            int val = Settings.Secure.getInt(
+                    context.getContentResolver(), "now_playing_lockscreen_button", -1);
+            if (val == 0 || val == 1) return val == 1;
+        } catch (Throwable ignored) {
+        }
+        return prefs.getBoolean("on_demand_enabled", true);
+    }
+
+    public void setLockscreenButtonEnabled(boolean enabled) {
         prefs.edit().putBoolean("on_demand_enabled", enabled).apply();
-        sendSystemUiSettingsUpdate(null, enabled, null, null);
+        sendSystemUiSettingsUpdate(enabled ? Boolean.TRUE : null, enabled, null, null);
+    }
+
+    public boolean isAutoDetectEnabled() {
+        try {
+            int val = Settings.Secure.getInt(
+                    context.getContentResolver(), "now_playing_auto_detect", -1);
+            if (val == 0 || val == 1) return val == 1;
+        } catch (Throwable ignored) {
+        }
+        return prefs.getBoolean("auto_detect_enabled", false);
+    }
+
+    public void setAutoDetectEnabled(boolean enabled) {
+        prefs.edit().putBoolean("auto_detect_enabled", enabled).apply();
+        sendSystemUiSettingsUpdate(enabled ? Boolean.TRUE : null, null, enabled, null);
     }
 
     public boolean isNotificationsEnabled() {
