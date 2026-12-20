@@ -56,7 +56,6 @@ public class StandaloneNowPlayingRelayService extends Service {
             @Override
             public void onActivityResumed(Activity activity) {
                 currentResumedActivity = activity;
-                LockScreenSettingsOverlay.attachIfSettingsActivity(activity);
             }
 
             @Override
