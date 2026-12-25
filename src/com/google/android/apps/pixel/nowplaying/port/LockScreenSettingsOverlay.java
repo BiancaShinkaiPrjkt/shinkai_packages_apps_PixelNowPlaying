@@ -29,6 +29,7 @@ public final class LockScreenSettingsOverlay {
     private static final String KEY_AUTO_DETECT = "now_playing_auto_detect";
     private static final String KEY_SCREEN_OFF_AUTO_DETECT = "now_playing_screen_off_auto_detect";
     private static final String KEY_POSITION = "now_playing_lockscreen_position";
+    private static final String KEY_CLEAR_HISTORY = "clear_history";
 
     private static final int MIN_X_DP = -120;
     private static final int MAX_X_DP = 120;
@@ -71,8 +72,14 @@ public final class LockScreenSettingsOverlay {
 
     /** Handles clicks on managed Preference items. */
     public static void onPreferenceClicked(Context context, String key, Object preference) {
-        if (context == null || !KEY_POSITION.equals(key)) return;
-        showPositionDialog(context, preference);
+        if (context == null || key == null) return;
+        if (KEY_CLEAR_HISTORY.equals(key)) {
+            StandaloneNowPlayingEngine.getInstance(context).clearAllHistory();
+            return;
+        }
+        if (KEY_POSITION.equals(key)) {
+            showPositionDialog(context, preference);
+        }
     }
 
     private static String formatSummary(int xDp, int yDp) {

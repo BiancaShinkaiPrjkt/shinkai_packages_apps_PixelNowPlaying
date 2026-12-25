@@ -975,6 +975,33 @@ public final class StandaloneNowPlayingEngine {
         }
     }
 
+    public synchronized void clearAllHistory() {
+        try {
+            prefs.edit().putString("history_json", "[]").apply();
+            Intent intent = new Intent("com.android.systemui.nowplaying.ACTION_UPDATE_SETTINGS");
+            intent.setPackage("com.android.systemui");
+            intent.putExtra("clear_history", true);
+            context.sendBroadcast(intent);
+            Log.i(TAG, "Cleared local and SystemUI Now Playing history");
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed clearing Now Playing history", t);
+        }
+    }
+
+    private void notifySystemUiRemovedTimestamps(Set<Long> tsSet) {
+        if (tsSet.isEmpty()) return;
+        try {
+            long[] arr = new long[tsSet.size()];
+            int idx = 0;
+            for (Long v : tsSet) arr[idx++] = v;
+            Intent intent = new Intent("com.android.systemui.nowplaying.ACTION_UPDATE_SETTINGS");
+            intent.setPackage("com.android.systemui");
+            intent.putExtra("remove_timestamps", arr);
+            context.sendBroadcast(intent);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public synchronized void removeByTimestamps(List<?> timestamps) {
         if (timestamps == null || timestamps.isEmpty()) return;
         Set<Long> tsSet = new HashSet<>();
@@ -994,6 +1021,7 @@ public final class StandaloneNowPlayingEngine {
                 }
             }
             prefs.edit().putString("history_json", kept.toString()).apply();
+            notifySystemUiRemovedTimestamps(tsSet);
         } catch (Throwable ignored) {
         }
     }
@@ -1001,6 +1029,7 @@ public final class StandaloneNowPlayingEngine {
     public synchronized void removeByTrackIds(List<String> mediaIds) {
         if (mediaIds == null || mediaIds.isEmpty()) return;
         Set<String> idSet = new HashSet<>(mediaIds);
+        Set<Long> removedTs = new HashSet<>();
         try {
             String raw = prefs.getString("history_json", "[]");
             JSONArray arr = new JSONArray(raw);
@@ -1009,9 +1038,13 @@ public final class StandaloneNowPlayingEngine {
                 JSONObject o = arr.getJSONObject(i);
                 if (!idSet.contains(o.optString("mediaId", ""))) {
                     kept.put(o);
+                } else {
+                    long ts = o.optLong("timestamp", -1L);
+                    if (ts > 0L) removedTs.add(ts);
                 }
             }
             prefs.edit().putString("history_json", kept.toString()).apply();
+            notifySystemUiRemovedTimestamps(removedTs);
         } catch (Throwable ignored) {
         }
     }
