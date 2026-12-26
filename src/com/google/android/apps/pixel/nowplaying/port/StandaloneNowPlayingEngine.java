@@ -775,18 +775,36 @@ public final class StandaloneNowPlayingEngine {
     /**
      * Fetches high-res 600x600 album art and streaming links if not already present on the track.
      */
+    private static String normalizeHttpsUrl(String url) {
+        if (url == null) return "";
+        String t = url.trim();
+        if (t.startsWith("http://")) return "https://" + t.substring(7);
+        return t.startsWith("https://") ? t : "";
+    }
+
     private void enrichTrackAlbumArtAndLinks(RecognizedTrack track) {
         if (track == null) return;
+        track.albumArtUrl = normalizeHttpsUrl(track.albumArtUrl);
         try {
             if (track.albumArtUrl.isEmpty() || track.album.isEmpty()) {
-                String q = URLEncoder.encode(track.title + " " + track.artist, "UTF-8");
-                String jsonStr = httpGetString("https://itunes.apple.com/search?term=" + q + "&entity=song&limit=1", 4000);
-                if (jsonStr != null) {
+                String cleanTitle = track.title
+                        .replaceAll("(?i)\\s*[\\(\\[]\\s*(?:feat\\.?|ft\\.?|from\\s+\".*?\").*?[\\)\\]]", "")
+                        .trim();
+                String[] queries = new String[] {
+                        (track.title + " " + track.artist).trim(),
+                        (cleanTitle + " " + track.artist).trim(),
+                        cleanTitle
+                };
+                for (String rawQ : queries) {
+                    if (rawQ == null || rawQ.isEmpty()) continue;
+                    String q = URLEncoder.encode(rawQ, "UTF-8");
+                    String jsonStr = httpGetString("https://itunes.apple.com/search?term=" + q + "&entity=song&limit=1", 4000);
+                    if (jsonStr == null) continue;
                     JSONObject obj = new JSONObject(jsonStr);
                     JSONArray arr = obj.optJSONArray("results");
                     if (arr != null && arr.length() > 0) {
                         JSONObject item = arr.getJSONObject(0);
-                        String art = item.optString("artworkUrl100", "");
+                        String art = normalizeHttpsUrl(item.optString("artworkUrl100", ""));
                         if (!art.isEmpty() && track.albumArtUrl.isEmpty()) {
                             track.albumArtUrl = art.replace("100x100bb", "600x600bb");
                         }
@@ -797,6 +815,9 @@ public final class StandaloneNowPlayingEngine {
                         String appleUrl = item.optString("trackViewUrl", "");
                         if (!appleUrl.isEmpty() && !track.playerUrls.contains(appleUrl)) {
                             track.playerUrls.add(appleUrl);
+                        }
+                        if (!track.albumArtUrl.isEmpty()) {
+                            break;
                         }
                     }
                 }
@@ -884,10 +905,23 @@ public final class StandaloneNowPlayingEngine {
                 if (title.isEmpty()) continue;
 
                 String album = item.optString("album", "").trim();
-                String coverArt = item.optString("coverArt", "").trim();
+                String coverArt = normalizeHttpsUrl(item.optString("coverArt", ""));
                 String url = item.optString("url", "").trim();
                 boolean fav = item.optBoolean("favorite", false);
                 String mediaId = "sysui_" + Math.abs((title + ":" + artist).hashCode());
+                if (coverArt.isEmpty()) {
+                    RecognizedTrack tmp = new RecognizedTrack();
+                    tmp.title = title;
+                    tmp.artist = artist;
+                    tmp.album = album;
+                    enrichTrackAlbumArtAndLinks(tmp);
+                    if (!tmp.albumArtUrl.isEmpty()) {
+                        coverArt = tmp.albumArtUrl;
+                    }
+                    if (album.isEmpty() && !tmp.album.isEmpty()) {
+                        album = tmp.album;
+                    }
+                }
 
                 JSONObject entry = new JSONObject();
                 entry.put("mediaId", mediaId);
@@ -910,6 +944,33 @@ public final class StandaloneNowPlayingEngine {
                 localArr.put(entry);
                 existingTimestamps.add(ts);
                 modified = true;
+            }
+
+            int backfilled = 0;
+            for (int i = localArr.length() - 1; i >= 0 && backfilled < 5; i--) {
+                JSONObject o = localArr.optJSONObject(i);
+                if (o == null) continue;
+                String existingArt = normalizeHttpsUrl(o.optString("albumArtUrl", ""));
+                if (!existingArt.isEmpty()) {
+                    if (!existingArt.equals(o.optString("albumArtUrl", ""))) {
+                        o.put("albumArtUrl", existingArt);
+                        modified = true;
+                    }
+                    continue;
+                }
+                String tTitle = o.optString("title", "").trim();
+                String tArtist = o.optString("artist", "").trim();
+                if (tTitle.isEmpty()) continue;
+                RecognizedTrack tmp = new RecognizedTrack();
+                tmp.title = tTitle;
+                tmp.artist = tArtist;
+                tmp.album = o.optString("album", "").trim();
+                enrichTrackAlbumArtAndLinks(tmp);
+                if (!tmp.albumArtUrl.isEmpty()) {
+                    o.put("albumArtUrl", tmp.albumArtUrl);
+                    modified = true;
+                }
+                backfilled++;
             }
 
             if (modified) {
