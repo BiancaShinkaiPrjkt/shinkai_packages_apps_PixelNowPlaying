@@ -179,12 +179,23 @@ final class ShazamCloudRecognizer {
             }
 
             JSONObject images = trackObj.optJSONObject("images");
+            String art = "";
             if (images != null) {
-                String art = images.optString("coverarthq", "");
-                if (art.isEmpty()) art = images.optString("coverart", "");
-                if (!art.isEmpty()) {
-                    track.albumArtUrl = art;
-                }
+                art = images.optString("coverarthq", "").trim();
+                if (art.isEmpty()) art = images.optString("coverart", "").trim();
+            }
+            if (art.isEmpty()) {
+                JSONObject shareObj = trackObj.optJSONObject("share");
+                if (shareObj != null) art = shareObj.optString("image", "").trim();
+            }
+            if (art.isEmpty() && images != null) {
+                art = images.optString("background", "").trim();
+            }
+            if (art.startsWith("http://")) {
+                art = "https://" + art.substring(7);
+            }
+            if (art.startsWith("https://")) {
+                track.albumArtUrl = art;
             }
 
             JSONArray sections = trackObj.optJSONArray("sections");
